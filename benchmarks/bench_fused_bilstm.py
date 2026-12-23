@@ -1,8 +1,10 @@
 """One BiLSTM layer: fused_bilstm vs mlx.nn.LSTM, two fused_lstm calls, and PyTorch MPS.
 
     python benchmarks/bench_fused_bilstm.py            # PyTorch column needs torch
-Wall time per call in ms, median of >= 25, the fastest in bold. fwd+bwd takes the
-gradient with respect to the weights.
+Wall time per call in ms: the fastest call, then the median in brackets. fwd+bwd takes the
+gradient with respect to the weights. The versions take turns in short bursts, each after an
+uncounted warm-up call, so whatever else is using the GPU hits all of them alike. The fastest
+call is the best estimate of the time on an idle GPU; the median shows the cost of sharing it.
 """
 import statistics
 import time
@@ -22,20 +24,36 @@ except ImportError:
 SHAPES = [(1, 32, 64, 128), (64, 32, 64, 128), (512, 32, 64, 128), (4096, 32, 64, 128),  # a small tagger
           (512, 32, 256, 128),                                                           # its second layer
           (32, 64, 128, 64), (512, 64, 128, 64),                                         # small hidden size
-          (8, 128, 64, 256), (64, 128, 64, 256), (64, 32, 64, 512)]                      # large hidden size
+          (8, 128, 64, 256), (64, 128, 64, 256),
+          (8, 32, 64, 384), (64, 32, 64, 384),                                           # one launch per step
+          (8, 32, 64, 512), (64, 32, 64, 512), (256, 32, 64, 512),
+          (8, 32, 64, 1024), (64, 32, 64, 1024)]
 
 
-def median_ms(fn, repeat=25, budget=1.0):
-    for _ in range(3):
-        fn()
-    times, start = [], time.perf_counter()
-    while len(times) < repeat or (time.perf_counter() - start < budget and len(times) < 200):
-        if len(times) >= 9 and time.perf_counter() - start > 4 * budget:
-            break  # only the slow baselines get here
-        t = time.perf_counter()
-        fn()
-        times.append(time.perf_counter() - t)
-    return statistics.median(times) * 1e3
+def race(fns, rounds=8, burst=4, budget=5.0):
+    """(fastest, median) ms of each function, or None if it cannot run: over the 32 KB
+    threadgroup memory limit, or no torch."""
+    mx.clear_cache()
+    times = []
+    for fn in fns:
+        try:
+            for _ in range(2):
+                fn()
+            times.append([])
+        except (RuntimeError, TypeError):
+            times.append(None)
+    start, done = time.perf_counter(), 0
+    while done < 3 or (done < rounds and time.perf_counter() - start < budget):
+        for fn, ts in zip(fns, times):
+            if ts is None:
+                continue
+            fn()
+            for _ in range(burst):
+                t = time.perf_counter()
+                fn()
+                ts.append((time.perf_counter() - t) * 1e3)
+        done += 1
+    return [ts and (min(ts), statistics.median(ts)) for ts in times]
 
 
 def both_ways(layer):
@@ -56,7 +74,9 @@ def trainable_fused(x, Wx, Wh, b):
     return fused_lstm(x, Wx, Wh, b, zero, zero)
 
 
-def torch_ms(B, T, IN, H, train):
+def torch_call(B, T, IN, H, train):
+    if not HAVE_TORCH:
+        return None
     layer = torch.nn.LSTM(IN, H, batch_first=True, bidirectional=True).to("mps")
     x = torch.randn(B, T, IN, device="mps")
 
@@ -68,7 +88,14 @@ def torch_ms(B, T, IN, H, train):
             with torch.no_grad():
                 layer(x)
         torch.mps.synchronize()
-    return median_ms(run)
+    return run
+
+
+def mlx_call(layer, x, p, train):
+    if train:
+        grad = mx.grad(lambda p: layer(x, *p).square().sum())
+        return lambda: mx.eval(grad(p))
+    return lambda: mx.eval(layer(x, *p))
 
 
 def main():
@@ -82,21 +109,11 @@ def main():
         for train in (False, True):
             layers = [both_ways(nn_lstm), None, both_ways(trainable_fused if train else fused_lstm_sequence),
                       fused_bilstm if train else fused_bilstm_sequence]
-            ms = []
-            for layer in layers:
-                mx.clear_cache()
-                try:
-                    if layer is None:
-                        ms.append(torch_ms(B, T, IN, H, train) if HAVE_TORCH else None)
-                    elif train:
-                        grad = mx.grad(lambda p: layer(x, *p).square().sum())
-                        ms.append(median_ms(lambda: mx.eval(grad(p))))
-                    else:
-                        ms.append(median_ms(lambda: mx.eval(layer(x, *p))))
-                except RuntimeError:       # over the 32 KB threadgroup memory limit
-                    ms.append(None)
-            best = min(m for m in ms if m is not None)
-            cells = ["—" if m is None else f"**{m:.2f}**" if m == best else f"{m:.2f}" for m in ms]
+            ms = race([torch_call(B, T, IN, H, train) if layer is None else mlx_call(layer, x, p, train)
+                       for layer in layers])
+            best = min(m[0] for m in ms if m)
+            cells = ["—" if not m else f"**{m[0]:.2f}** ({m[1]:.2f})" if m[0] == best else f"{m[0]:.2f} ({m[1]:.2f})"
+                     for m in ms]
             print(f"| {B} | {T} | {IN} | {H} | {'fwd+bwd' if train else 'fwd'} | " + " | ".join(cells) + " |", flush=True)
 
 

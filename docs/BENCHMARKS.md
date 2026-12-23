@@ -322,39 +322,62 @@ that swaps NVIDIA cuML for the Apple GPU.
 
 ### `fused_bilstm` — one bidirectional layer
 
-`python benchmarks/bench_fused_bilstm.py`. Wall time per call in ms, median of ≥ 25
-(fewer for the slowest baselines), MLX 0.32.5, PyTorch 2.12, macOS 27.2. fwd+bwd is the
+`python benchmarks/bench_fused_bilstm.py`. Wall time per call in ms: the fastest call,
+then the median in brackets. MLX 0.32.5, PyTorch 2.12, macOS 27.2. fwd+bwd is the
 gradient with respect to the weights. "2× `fused_lstm`" is one call per direction.
+
+**Measured on a shared GPU.** Another PyTorch training job was running throughout. The
+versions took turns in short bursts, so it slowed all of them, but the absolute times are
+not those of an idle machine, and ratios move by a few tenths between runs.
 
 | B | T | IN | H | pass | mlx.nn.LSTM | PyTorch MPS | 2× `fused_lstm` | `fused_bilstm` |
 |---:|---:|---:|---:|---|---:|---:|---:|---:|
-| 1 | 32 | 64 | 128 | fwd | 3.70 | 1.31 | 1.08 | **0.44** |
-| 1 | 32 | 64 | 128 | fwd+bwd | 13.53 | 4.33 | 1.83 | **0.95** |
-| 64 | 32 | 64 | 128 | fwd | 3.72 | 1.27 | 1.10 | **0.46** |
-| 64 | 32 | 64 | 128 | fwd+bwd | 16.42 | 4.33 | 2.66 | **1.34** |
-| 512 | 32 | 64 | 128 | fwd | 3.92 | 3.34 | 2.23 | **1.30** |
-| 512 | 32 | 64 | 128 | fwd+bwd | 52.53 | 9.25 | 8.33 | **4.94** |
-| 4096 | 32 | 64 | 128 | fwd | 15.09 | 22.37 | 10.84 | **7.80** |
-| 4096 | 32 | 64 | 128 | fwd+bwd | 280.41 | 73.06 | 39.27 | **28.46** |
-| 512 | 32 | 256 | 128 | fwd | 4.42 | 3.95 | 3.73 | **2.02** |
-| 512 | 32 | 256 | 128 | fwd+bwd | 52.63 | 10.87 | 17.17 | **6.28** |
-| 32 | 64 | 128 | 64 | fwd | 6.96 | 1.88 | 1.20 | **0.50** |
-| 32 | 64 | 128 | 64 | fwd+bwd | 29.58 | 6.38 | 2.22 | **1.03** |
-| 512 | 64 | 128 | 64 | fwd | 7.35 | 3.85 | 2.52 | **1.37** |
-| 512 | 64 | 128 | 64 | fwd+bwd | 93.13 | 11.65 | 10.57 | **3.78** |
-| 8 | 128 | 64 | 256 | fwd | 15.00 | 4.32 | — | **3.00** |
-| 8 | 128 | 64 | 256 | fwd+bwd | 65.90 | 13.91 | — | **9.89** |
-| 64 | 128 | 64 | 256 | fwd | 14.27 | 5.74 | — | **4.07** |
-| 64 | 128 | 64 | 256 | fwd+bwd | 181.86 | 17.35 | — | **11.85** |
-| 64 | 32 | 64 | 512 | fwd | 4.55 | **3.14** | — | 3.47 |
-| 64 | 32 | 64 | 512 | fwd+bwd | 38.22 | **8.72** | — | 10.70 |
+| 1 | 32 | 64 | 128 | fwd | 3.56 (3.96) | 1.34 (1.77) | 0.92 (1.12) | **0.43** (0.51) |
+| 1 | 32 | 64 | 128 | fwd+bwd | 12.82 (14.13) | 4.12 (5.11) | 1.79 (1.94) | **0.91** (1.03) |
+| 64 | 32 | 64 | 128 | fwd | 3.25 (3.57) | 1.23 (1.46) | 0.98 (1.17) | **0.41** (0.55) |
+| 64 | 32 | 64 | 128 | fwd+bwd | 13.61 (17.32) | 3.98 (4.74) | 2.24 (2.39) | **1.15** (1.22) |
+| 512 | 32 | 64 | 128 | fwd | 3.86 (9.89) | 3.41 (5.48) | 1.88 (2.56) | **1.30** (1.68) |
+| 512 | 32 | 64 | 128 | fwd+bwd | 59.35 (72.36) | 11.36 (12.94) | 6.76 (7.62) | **4.36** (4.79) |
+| 4096 | 32 | 64 | 128 | fwd | 16.13 (18.65) | 21.18 (26.75) | 12.77 (15.27) | **10.24** (11.55) |
+| 4096 | 32 | 64 | 128 | fwd+bwd | 271.70 (303.30) | 58.33 (62.98) | 54.26 (64.31) | **32.23** (37.18) |
+| 512 | 32 | 256 | 128 | fwd | 7.49 (9.04) | 4.90 (5.66) | 3.41 (3.88) | **2.06** (2.22) |
+| 512 | 32 | 256 | 128 | fwd+bwd | 52.43 (72.91) | 12.46 (14.39) | 13.28 (15.61) | **5.73** (7.25) |
+| 32 | 64 | 128 | 64 | fwd | 12.43 (15.44) | 3.23 (4.22) | 1.24 (1.38) | **0.46** (0.57) |
+| 32 | 64 | 128 | 64 | fwd+bwd | 54.60 (85.61) | 10.35 (13.26) | 2.68 (3.02) | **1.28** (1.48) |
+| 512 | 64 | 128 | 64 | fwd | 13.56 (16.08) | 5.35 (6.58) | 2.33 (2.49) | **1.29** (1.37) |
+| 512 | 64 | 128 | 64 | fwd+bwd | 103.76 (129.48) | 15.19 (15.99) | 8.50 (9.41) | **3.90** (4.12) |
+| 8 | 128 | 64 | 256 | fwd | 22.25 (30.60) | 4.98 (7.25) | — | **3.07** (3.19) |
+| 8 | 128 | 64 | 256 | fwd+bwd | 114.87 (172.30) | 17.93 (21.55) | — | **8.09** (8.56) |
+| 64 | 128 | 64 | 256 | fwd | 27.11 (33.17) | 7.09 (8.04) | — | **3.37** (3.48) |
+| 64 | 128 | 64 | 256 | fwd+bwd | 234.58 (254.26) | 27.66 (30.61) | — | **10.35** (11.67) |
+| 8 | 32 | 64 | 384 | fwd | 5.95 (7.81) | 2.08 (2.67) | — | **1.40** (1.90) |
+| 8 | 32 | 64 | 384 | fwd+bwd | 24.48 (28.25) | 5.67 (7.07) | — | **3.01** (3.70) |
+| 64 | 32 | 64 | 384 | fwd | 5.73 (8.93) | 2.81 (3.49) | — | **2.12** (2.49) |
+| 64 | 32 | 64 | 384 | fwd+bwd | 34.24 (45.84) | 9.59 (12.59) | — | **6.06** (7.29) |
+| 8 | 32 | 64 | 512 | fwd | 6.19 (8.85) | 2.88 (3.42) | — | **1.66** (2.46) |
+| 8 | 32 | 64 | 512 | fwd+bwd | 23.95 (31.14) | 6.36 (7.72) | — | **3.67** (4.21) |
+| 64 | 32 | 64 | 512 | fwd | 6.99 (9.08) | 3.62 (4.41) | — | **2.66** (3.20) |
+| 64 | 32 | 64 | 512 | fwd+bwd | 43.25 (51.46) | 11.29 (13.25) | — | **7.48** (8.47) |
+| 256 | 32 | 64 | 512 | fwd | 10.47 (14.35) | 9.48 (11.06) | — | **6.44** (9.63) |
+| 256 | 32 | 64 | 512 | fwd+bwd | 87.79 (115.92) | 29.34 (37.35) | — | **21.44** (26.71) |
+| 8 | 32 | 64 | 1024 | fwd | 9.30 (12.95) | 6.95 (8.55) | — | **3.40** (4.45) |
+| 8 | 32 | 64 | 1024 | fwd+bwd | 37.78 (51.49) | 11.61 (16.29) | — | **7.03** (8.31) |
+| 64 | 32 | 64 | 1024 | fwd | 9.06 (13.45) | 7.37 (9.89) | — | **5.57** (7.30) |
+| 64 | 32 | 64 | 1024 | fwd+bwd | 69.18 (80.31) | 26.47 (40.40) | — | **19.38** (25.97) |
 
 — : `fused_lstm` needs more than the 32 KB threadgroup memory limit at these sizes.
 `fused_bilstm` passes the state between steps through device memory instead.
 
-**Where it loses.** At H = 512 PyTorch is 1.1× (forward) and 1.2× (training) faster.
-Each threadgroup multiplies only 8 sequences at a time; MPSGraph multiplies the whole
-batch, which starts to pay once the matrices are large.
+**Two kernels, chosen by hidden size.** Below H = 384 (`STEP_H`) the whole recurrence is one
+launch. Each threadgroup then reads all the recurrent weights of its direction for only 8
+sequences, 4 MB per step at H = 512, which is why that kernel alone lost to PyTorch there. From H = 384 up there is
+one launch per time step instead: every step is spread over the whole GPU and 16 sequences share
+each read. MPSGraph uses three launches per step and per direction.
+
+**Where the margin is thin.** Large hidden sizes on a busy GPU. With one launch per step, other
+work can cut in between steps, so the median suffers more than the fastest call. In repeated
+runs, H = 1024, B = 64 forward ranged from 0.96× to 1.37× PyTorch on the fastest call and
+from 0.78× to 1.35× on the median.
 
 **Why training gains more on the second layer** (IN = 256): `fused_lstm` folds the input
 projection into the time loop in 8-row tiles and runs its forward pass again inside the

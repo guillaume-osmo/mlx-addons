@@ -39,10 +39,12 @@ def _rel(a, b):
     return np.abs(a - b).max() / (np.abs(b).max() + 1e-12)
 
 
-# (B, T, IN, H): batches that need padding, one step, long sequences, and hidden sizes that
-# exercise both ways of passing state between steps (H=256 backward, H=512 both, use device memory).
+# (B, T, IN, H): batches that need padding, one step, long sequences, a backward state too big
+# for threadgroup memory (H=256), and from H=384 the one-launch-per-step kernels, including
+# hidden sizes that are not a multiple of 32 or 16 and batches that are not a multiple of 16.
 CASES = [(8, 5, 16, 8), (1, 32, 64, 128), (13, 32, 64, 128), (512, 32, 64, 128), (64, 32, 256, 128),
-         (48, 42, 27, 64), (16, 1, 64, 32), (16, 12, 40, 104), (32, 130, 64, 256), (16, 20, 64, 512)]
+         (48, 42, 27, 64), (16, 1, 64, 32), (16, 12, 40, 104), (32, 130, 64, 256), (16, 6, 16, 368),
+         (16, 20, 64, 512), (8, 9, 40, 392), (21, 7, 256, 400), (16, 1, 64, 384), (64, 32, 64, 512)]
 
 
 @pytest.mark.parametrize("B,T,IN,H", CASES)
@@ -68,11 +70,18 @@ def test_matches_float64_reference(B, T, IN, H, D):
         assert _rel(g, r) < 1e-5 or np.abs(np.array(g) - np.array(r)).max() < 1e-7
 
 
-def test_module_trains_under_compile_and_eval_matches():
+class _EagerBiLSTM(BiLSTM):
+    def __call__(self, x):
+        for i, (Wx, Wh, bias) in enumerate(zip(self.Wx, self.Wh, self.bias)):
+            x = _eager(self.dropout(x) if i else x, Wx, Wh, bias)
+        return x
+
+
+def _train(cls, H, steps=15):
     mx.random.seed(0)
-    model = BiLSTM(16, 32, num_layers=2, dropout=0.1)
-    x, y = mx.random.normal((24, 10, 16)), mx.random.normal((24, 10, 64)) * 0.1
-    opt = optim.Adam(1e-2)
+    model = cls(16, H, num_layers=2, dropout=0.1)
+    x, y = mx.random.normal((24, 10, 16)), mx.random.normal((24, 10, 2 * H)) * 0.1
+    opt = optim.Adam(1e-3)
     state = [model.state, opt.state, mx.random.state]
     loss_and_grad = nn.value_and_grad(model, lambda x, y: nn.losses.mse_loss(model(x), y))
 
@@ -83,16 +92,22 @@ def test_module_trains_under_compile_and_eval_matches():
 
     step = mx.compile(step, inputs=state, outputs=state)
     losses = []
-    for _ in range(30):
-        losses.append(step(x, y))
-        mx.eval(losses[-1], state)
-    assert losses[-1].item() < 0.7 * losses[0].item()
+    for _ in range(steps):
+        loss = step(x, y)
+        mx.eval(loss, state)
+        losses.append(loss.item())
+    return model, x, np.array(losses)
+
+
+@pytest.mark.parametrize("H", [32, 384])   # one launch per sequence, one per step
+def test_module_trains_like_an_eager_lstm(H):
+    model, x, losses = _train(BiLSTM, H)
+    _, _, ref = _train(_EagerBiLSTM, H)
+    assert losses[-1] < 0.95 * losses[0]
+    np.testing.assert_allclose(losses, ref, rtol=1e-4)
 
     model.eval()
-    ref = x
-    for Wx, Wh, bias in zip(model.Wx, model.Wh, model.bias):
-        ref = _eager(ref, Wx, Wh, bias)
-    assert _rel(model(x), ref) < 1e-5
+    assert _rel(model(x), _EagerBiLSTM.__call__(model, x)) < 1e-5
 
 
 def test_rejects_unsupported_input():

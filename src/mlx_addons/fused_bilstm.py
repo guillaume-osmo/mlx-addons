@@ -1,5 +1,7 @@
 """Bidirectional LSTM with both directions of the whole recurrence in ONE Metal launch.
 
+From hidden size ``STEP_H`` up, ``_bilstm_steps`` takes over with one launch per time step.
+
     z = x @ Wx.T + b        one GEMM for every time step and both directions
     recurrence(z, Wh)       one launch: threadgroup = 8 sequences x 1 direction
 
@@ -21,12 +23,17 @@ from __future__ import annotations
 import mlx.core as mx
 import mlx.nn as nn
 
+from ._bilstm_steps import bilstm_steps
+
 __all__ = ["fused_bilstm", "fused_bilstm_sequence", "BiLSTM"]
 
 _KCACHE: dict = {}
 _HEADER = "#include <metal_simdgroup_matrix>\n#include <metal_math>\n"
 _TG_BYTES = 32768      # threadgroup memory limit on Apple GPUs
 _MAX_SIMDGROUPS = 32   # 1024 threads per threadgroup
+# From here up, one launch per step is faster (M3 Max, T=32, B = 8, 64, 256, 512; forward at
+# B=256 is a tie). At 256 one launch for the sequence is faster in most cases, at 320 it is mixed.
+STEP_H = 384
 
 
 def _layout(H: int, shared: int, scratch):
@@ -198,8 +205,11 @@ def _apply(x, Wx, Wh, bias, train):
     pad = -B % 8   # threadgroups take 8 sequences each
     if pad:
         x = mx.concatenate([x, mx.zeros((pad, T, IN), x.dtype)])
-    z = mx.addmm(bias.reshape(-1), x.reshape(-1, IN), Wx.reshape(D * H4, IN).T).reshape(B + pad, T, D, H4)
-    h = (_recurrence(z, Wh) if train else _forward(z, Wh, False))[0]
+    if H >= STEP_H:
+        h = bilstm_steps(x, Wx, Wh, bias, train)
+    else:
+        z = mx.addmm(bias.reshape(-1), x.reshape(-1, IN), Wx.reshape(D * H4, IN).T).reshape(B + pad, T, D, H4)
+        h = (_recurrence(z, Wh) if train else _forward(z, Wh, False))[0]
     return h[:B] if pad else h
 
 
