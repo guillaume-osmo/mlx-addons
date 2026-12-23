@@ -27,6 +27,7 @@ from mlx_addons.decomposition import PCA   # 464 ms
 | [`optimizers`](#optimizers) | `Muon` with SYRK-accelerated Newton–Schulz | 1.14–1.35× end-to-end |
 | [`recurrent`](#recurrent) | `MetalLSTM` / `GroupedMetalLSTM` — fused Metal cell kernels | — |
 | [`fused_rnn`, `fused_gru`](#recurrent) | Whole-sequence LSTM/GRU in **one** JIT Metal kernel, forward + trainable fused BPTT | GRU ~4–7× eager inference, ~17× training |
+| [`fused_bilstm`](#recurrent) | Bidirectional LSTM, **both directions in one launch**, forward + trainable backward; stacked `BiLSTM` module | vs PyTorch MPS at H ≤ 256: 1.4–3.8× forward, 1.4–6.2× training |
 
 Full measurements, hardware and methodology: **[docs/BENCHMARKS.md](docs/BENCHMARKS.md)**.
 
@@ -93,6 +94,7 @@ disappointing measurement.
 | `randomized_svd` batched | batch ≥ 4 | **batch = 1** (0.66× — a serial loop is faster) |
 | `ExtraTreesRegressorMLXCSR` | n ≳ 20,000 | **n ≈ 3,000 — 0.99×**, sklearn is level. And it is *not bit-reproducible* — see below |
 | `KernelDensity` | large sample counts, or when the naive path OOMs | tiny problems, where sklearn is already milliseconds |
+| `fused_bilstm` | H ≤ 256, any batch | **H = 512** — MPSGraph wins (0.8–0.9×); its per-step GEMMs are large enough to pay for their launches |
 | `KMeans` | n ≳ 5000 | n = 1000 (0.6× sklearn) |
 | `PCA`, `Nystroem`, `KernelPCA` | almost always | very small n, where sklearn's full path is already milliseconds |
 
@@ -308,6 +310,7 @@ in isolation — only 2 of the 3 matmuls per step have symmetric outputs.
 ```python
 from mlx_addons.recurrent import MetalLSTM, GroupedMetalLSTM
 from mlx_addons import fused_lstm, fused_lstm_sequence, fused_gru, fused_gru_sequence
+from mlx_addons import BiLSTM, fused_bilstm, fused_bilstm_sequence
 ```
 
 `recurrent` fuses the LSTM **cell**. `fused_rnn` / `fused_gru` fuse the **whole
@@ -315,13 +318,29 @@ sequence** into a single JIT Metal kernel with the input projection folded in,
 including a trainable fused-BPTT backward — `fused_lstm` matches or beats
 MPSGraph, and the GRU path is roughly 4–7× eager inference and ~17× training.
 
+`fused_bilstm` runs **both directions** of the recurrence in one launch, after a
+single input GEMM for all time steps. MPSGraph starts the same way but then issues
+three serial launches per step and per direction (194 for a 32-step BiLSTM).
+
+```python
+model = BiLSTM(input_size=64, hidden_size=128, num_layers=2, dropout=0.1)
+h = model(x)                               # x:[B,T,64] -> [B,T,256]
+h = fused_bilstm(x, Wx, Wh, bias)          # Wx:[2,4H,IN] Wh:[2,4H,H] bias:[2,4H]
+h = fused_bilstm_sequence(x, Wx, Wh, bias) # forward only, no gradient
+```
+
+float32, H a multiple of 8, zero initial state. Padding is not masked: with
+right-padded input the backward direction starts inside the padding, as
+`torch.nn.LSTM` does without packing. In `eval()` mode `BiLSTM` uses the
+forward-only kernel, so it cannot be differentiated there.
+
 ---
 
 ## Benchmarks
 
 Every measured table — Cholesky, QR, rSVD, PCA, Nyström, KernelPCA, random
 projection, CSR matmul, KMeans, Jacobi eigh, SP2 purification, SYRK, CSR
-ExtraTrees, KDE — lives in
+ExtraTrees, KDE, BiLSTM — lives in
 **[docs/BENCHMARKS.md](docs/BENCHMARKS.md)**, with the hardware and methodology
 for each.
 

@@ -13,6 +13,8 @@ Modules:
                 forward + trainable fused-BPTT backward). Matches/beats MPSGraph.
     fused_gru - Input-projection-fused whole-sequence GRU (forward + trainable
                 fused-BPTT backward); ~4-7x over eager inference, ~17x training.
+    fused_bilstm - Bidirectional LSTM, both directions in one launch (forward +
+                trainable backward), and a stacked BiLSTM module.
 """
 
 __version__ = "0.1.0"
@@ -26,3 +28,4 @@ from . import recurrent
 from . import fused_rnn
 from .fused_rnn import fused_lstm, fused_lstm_sequence
 from .fused_gru import fused_gru, fused_gru_sequence  # noqa: F401 (fn shadows submodule)
+from .fused_bilstm import BiLSTM, fused_bilstm, fused_bilstm_sequence  # noqa: F401 (fn shadows submodule)

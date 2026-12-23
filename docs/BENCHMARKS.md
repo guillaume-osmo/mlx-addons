@@ -315,3 +315,47 @@ See [`benchmarks/bench_kde_stylized_facts.py`](../benchmarks/bench_kde_stylized_
 — an MLX port of the
 [GPU-Quant-Finance KDE stylized-facts demo](https://github.com/will-hill/GPU-Quant-Finance)
 that swaps NVIDIA cuML for the Apple GPU.
+
+---
+
+## recurrent
+
+### `fused_bilstm` — one bidirectional layer
+
+`python benchmarks/bench_fused_bilstm.py`. Wall time per call in ms, median of ≥ 25
+(fewer for the slowest baselines), MLX 0.32.5, PyTorch 2.12, macOS 27.2. fwd+bwd is the
+gradient with respect to the weights. "2× `fused_lstm`" is one call per direction.
+
+| B | T | IN | H | pass | mlx.nn.LSTM | PyTorch MPS | 2× `fused_lstm` | `fused_bilstm` |
+|---:|---:|---:|---:|---|---:|---:|---:|---:|
+| 1 | 32 | 64 | 128 | fwd | 3.70 | 1.31 | 1.08 | **0.44** |
+| 1 | 32 | 64 | 128 | fwd+bwd | 13.53 | 4.33 | 1.83 | **0.95** |
+| 64 | 32 | 64 | 128 | fwd | 3.72 | 1.27 | 1.10 | **0.46** |
+| 64 | 32 | 64 | 128 | fwd+bwd | 16.42 | 4.33 | 2.66 | **1.34** |
+| 512 | 32 | 64 | 128 | fwd | 3.92 | 3.34 | 2.23 | **1.30** |
+| 512 | 32 | 64 | 128 | fwd+bwd | 52.53 | 9.25 | 8.33 | **4.94** |
+| 4096 | 32 | 64 | 128 | fwd | 15.09 | 22.37 | 10.84 | **7.80** |
+| 4096 | 32 | 64 | 128 | fwd+bwd | 280.41 | 73.06 | 39.27 | **28.46** |
+| 512 | 32 | 256 | 128 | fwd | 4.42 | 3.95 | 3.73 | **2.02** |
+| 512 | 32 | 256 | 128 | fwd+bwd | 52.63 | 10.87 | 17.17 | **6.28** |
+| 32 | 64 | 128 | 64 | fwd | 6.96 | 1.88 | 1.20 | **0.50** |
+| 32 | 64 | 128 | 64 | fwd+bwd | 29.58 | 6.38 | 2.22 | **1.03** |
+| 512 | 64 | 128 | 64 | fwd | 7.35 | 3.85 | 2.52 | **1.37** |
+| 512 | 64 | 128 | 64 | fwd+bwd | 93.13 | 11.65 | 10.57 | **3.78** |
+| 8 | 128 | 64 | 256 | fwd | 15.00 | 4.32 | — | **3.00** |
+| 8 | 128 | 64 | 256 | fwd+bwd | 65.90 | 13.91 | — | **9.89** |
+| 64 | 128 | 64 | 256 | fwd | 14.27 | 5.74 | — | **4.07** |
+| 64 | 128 | 64 | 256 | fwd+bwd | 181.86 | 17.35 | — | **11.85** |
+| 64 | 32 | 64 | 512 | fwd | 4.55 | **3.14** | — | 3.47 |
+| 64 | 32 | 64 | 512 | fwd+bwd | 38.22 | **8.72** | — | 10.70 |
+
+— : `fused_lstm` needs more than the 32 KB threadgroup memory limit at these sizes.
+`fused_bilstm` passes the state between steps through device memory instead.
+
+**Where it loses.** At H = 512 PyTorch is 1.1× (forward) and 1.2× (training) faster.
+Each threadgroup multiplies only 8 sequences at a time; MPSGraph multiplies the whole
+batch, which starts to pay once the matrices are large.
+
+**Why training gains more on the second layer** (IN = 256): `fused_lstm` folds the input
+projection into the time loop in 8-row tiles and runs its forward pass again inside the
+VJP. `fused_bilstm` does one full-size GEMM and reuses the first pass's states.
